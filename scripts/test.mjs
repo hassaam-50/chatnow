@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,readdirSync} from 'node:fs';
+const worker=(await import('../dist/server/index.js')).default;
+const db=new DatabaseSync(':memory:');
+db.exec('PRAGMA foreign_keys=ON;');
+for(const name of readdirSync(new URL('../drizzle/',import.meta.url)).filter(n=>n.endsWith('.sql')).sort())db.exec(readFileSync(new URL('../drizzle/'+name,import.meta.url),'utf8'));
+function stmt(query){
+  let params=[];
+  return {bind(...p){params=p;return this;},async run(){return {meta:db.prepare(query).run(...params)};},async first(){return db.prepare(query).get(...params)||null;},async all(){return {results:db.prepare(query).all(...params)};}};
+}
+const env={AUTH_PEPPER:'unit-test-only-pepper-not-a-production-secret',DB:{prepare:stmt,async batch(stmts){db.exec('BEGIN');try{const results=[];for(const s of stmts)results.push(await s.run());db.exec('COMMIT');return results;}catch(err){db.exec('ROLLBACK');throw err;}}}};
+const origin='https://chat.example';
+async function call(path,{data,cookie}={}){
+  const headers={...(data!==undefined?{'content-type':'application/json',origin}:{}),...(cookie?{cookie}:{})};
+  const res=await worker.fetch(new Request(origin+path,{method:data!==undefined?'POST':'GET',headers,...(data!==undefined?{body:JSON.stringify(data)}:{})}),env);
+  return {status:res.status,body:await res.json(),cookie:res.headers.get('set-cookie')?.split(';')[0]};
+}
+const pw='Great-local-password-123';
+async function create(username){const r=await call('/api/create',{data:{username,password:pw}});assert.equal(r.status,200,JSON.stringify(r.body));assert.ok(r.cookie);return r;}
+const html=await worker.fetch(new Request(origin+'/'),env);assert.equal(html.status,200);assert.match(await html.text(),/ChatNow/);
+const alice=await create('Alice'),bob=await create('Bob'),carol=await create('Carol');
+assert.equal((await call('/api/create',{data:{username:'ALICE',password:pw}})).body.code,'exists_match');
+assert.equal((await call('/api/create',{data:{username:'alice',password:'Different-password-123'}})).body.code,'exists');
+assert.equal((await call('/api/login',{data:{username:'Alice',password:'incorrect-password'}})).status,401);
+assert.equal((await call('/api/create',{data:{username:'Bad',password:'short'}})).status,400);
+assert.notEqual(db.prepare('SELECT password_hash FROM users WHERE username_key=?').get('alice').password_hash,pw);
+assert.notEqual(db.prepare('SELECT password_hash FROM users WHERE username_key=?').get('alice').password_hash,db.prepare('SELECT password_hash FROM users WHERE username_key=?').get('bob').password_hash);
+const login=await call('/api/login',{data:{username:'ALICE',password:pw}});assert.equal(login.status,200);assert.equal(login.body.user.username,'Alice');
+assert.equal((await call('/api/session',{cookie:login.cookie})).body.user.key,'alice');
+assert.equal((await call('/api/messages?with=Bob',{cookie:alice.cookie})).status,403);
+assert.equal((await call('/api/messages',{data:{username:'Bob',message:'Blocked'},cookie:alice.cookie})).status,403);
+assert.equal((await call('/api/friend-request',{data:{username:'SomeoneMissing'},cookie:alice.cookie})).status,404);
+assert.equal((await call('/api/friend-request',{data:{username:'Alice'},cookie:alice.cookie})).status,400);
+assert.equal((await call('/api/friend-request',{data:{username:'Bob'},cookie:alice.cookie})).status,201);
+assert.equal((await call('/api/friend-request',{data:{username:'BOB'},cookie:alice.cookie})).status,409);
+let pending=await call('/api/friends',{cookie:bob.cookie});assert.deepEqual(pending.body.incoming.map(x=>x.key),['alice']);
+assert.equal((await call('/api/friends',{cookie:alice.cookie})).body.outgoing[0].key,'bob');
+assert.equal((await call('/api/friend-response',{data:{username:'Bob',action:'accept'},cookie:alice.cookie})).status,409);
+assert.equal((await call('/api/friend-response',{data:{username:'Alice',action:'accept'},cookie:carol.cookie})).status,409);
+assert.equal((await call('/api/friend-response',{data:{username:'Alice',action:'accept'},cookie:bob.cookie})).status,200);
+assert.equal((await call('/api/friends',{cookie:alice.cookie})).body.friends[0].key,'bob');
+assert.equal((await call('/api/messages',{data:{username:'Bob',message:'Hello Bob'},cookie:alice.cookie})).status,201);
+assert.equal((await call('/api/messages',{data:{username:'Alice',message:'Hello Alice'},cookie:bob.cookie})).status,201);
+const convo=await call('/api/messages?with=Alice',{cookie:bob.cookie});assert.deepEqual(convo.body.messages.map(x=>x.body),['Hello Bob','Hello Alice']);
+assert.equal((await call('/api/messages?with=Bob',{cookie:carol.cookie})).status,403);
+assert.equal((await call('/api/messages',{data:{username:'Alice',message:'No permission'},cookie:carol.cookie})).status,403);
+let unread=await call('/api/friends',{cookie:bob.cookie});assert.equal(unread.body.friends[0].unread,1);
+assert.equal((await call('/api/read',{data:{username:'Alice',lastId:convo.body.messages.at(-1).id},cookie:bob.cookie})).status,200);
+assert.equal((await call('/api/friends',{cookie:bob.cookie})).body.friends[0].unread,0);
+assert.equal((await call('/api/friend-request',{data:{username:'Carol'},cookie:alice.cookie})).status,201);
+assert.equal((await call('/api/friend-response',{data:{username:'Alice',action:'decline'},cookie:carol.cookie})).status,200);
+assert.equal((await call('/api/friends',{cookie:alice.cookie})).body.outgoing.length,0);
+assert.equal((await call('/api/messages?with=Carol',{cookie:alice.cookie})).status,403);
+assert.equal((await call('/api/friend-request',{data:{username:'Carol'},cookie:bob.cookie})).status,201);
+assert.equal((await call('/api/friend-response',{data:{username:'Carol',action:'cancel'},cookie:bob.cookie})).status,200);
+assert.equal((await call('/api/friends',{cookie:carol.cookie})).body.incoming.length,0);
+assert.equal((await call('/api/messages?with=Alice',{cookie:carol.cookie})).status,403);
+assert.equal((await call('/api/messages?with=Alice',{cookie:undefined})).status,401);
+assert.equal((await call('/api/logout',{data:{},cookie:login.cookie})).status,200);
+assert.equal((await call('/api/session',{cookie:login.cookie})).body.user,null);
+console.log('PASS: password hashing, case-insensitive uniqueness, matching registration redirect, login, session, request state, accept/decline/cancel, private chat permissions, unread count, logout.');

@@ -1,0 +1,12 @@
+dist/
+site.tar.gz
+
+chat-local.sqlite*
+
+.chat-dev-pepper
+.netlify/
+node_modules/
+.env
+.env.*
+!.env.example
+.openai/

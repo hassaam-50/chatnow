@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10131a">
+  <title>ChatNow — Friends & messages</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<section id="entry" class="entry">
+  <header class="brand"><span class="brand-mark" aria-hidden="true"><span></span></span><span>chat<span class="accent">now.</span></span></header>
+  <main class="entry-layout">
+    <div class="entry-intro">
+      <div class="intro-tag"><span class="live-dot"></span> YOUR PEOPLE. YOUR SPACE.</div>
+      <h1>Closer, one<br>message at a time.</h1>
+      <p>Find friends by username, accept a request, and make the conversation yours.</p>
+      <div class="intro-card"><div class="intro-icon" aria-hidden="true">✓</div><div><strong>Friends-only conversations</strong><small>Connect before you chat.</small></div></div>
+    </div>
+    <section class="auth-card" aria-labelledby="auth-title">
+      <div class="tabs" role="group" aria-label="Account option"><button type="button" data-mode="create" class="active" aria-pressed="true">Create account</button><button type="button" data-mode="login" aria-pressed="false">Log in</button></div>
+      <h2 id="auth-title">Make yourself at home.</h2>
+      <p id="auth-description">Choose a username and password to join ChatNow.</p>
+      <form id="auth-form">
+        <label for="username">Username</label>
+        <input id="username" autocomplete="username" required minlength="2" maxlength="24" placeholder="e.g. moonlight" spellcheck="false" autocapitalize="none">
+        <p class="field-hint">2–24 letters, numbers, dots, hyphens or underscores.</p>
+        <label for="password">Password</label>
+        <div class="password-wrap"><input id="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Enter your password"><button type="button" id="toggle-password" class="show-password" aria-label="Show password">Show</button></div>
+        <p id="password-hint" class="field-hint">At least 8 characters.</p>
+        <div id="auth-feedback" class="feedback" role="status" hidden></div>
+        <button id="auth-submit" class="primary" type="submit">Create account</button>
+        <button id="switch-login" class="text-button" type="button" hidden>Go to log in</button>
+      </form>
+    </section>
+  </main>
+  <footer>ChatNow · Private conversations with your friends.</footer>
+</section>
+
+<section id="messenger" class="messenger" hidden>
+  <aside id="sidebar" class="sidebar">
+    <header class="sidebar-header"><div class="brand"><span class="brand-mark" aria-hidden="true"><span></span></span><span>chat<span class="accent">now.</span></span></div><span id="connection" class="status-pill"><span class="live-dot"></span><span id="connection-text">Connecting</span></span></header>
+    <div class="sidebar-main">
+      <div class="sidebar-heading"><h1>Messages</h1><button id="add-toggle" type="button" class="add-button" aria-expanded="false" aria-controls="add-panel"><span aria-hidden="true">+</span> Add friend</button></div>
+      <form id="add-panel" class="add-panel" hidden>
+        <label for="friend-name">Add by username</label>
+        <div class="add-input-row"><input id="friend-name" required maxlength="24" placeholder="Exact username" autocomplete="off" spellcheck="false" autocapitalize="none"><button class="primary compact" id="add-submit" type="submit">Send</button></div>
+        <div id="add-feedback" class="feedback compact-feedback" role="status" hidden></div>
+      </form>
+      <div class="nav-tabs" role="group" aria-label="Messenger view"><button type="button" data-view="chats" class="active" aria-pressed="true">Chats <span id="unread-total" class="badge" hidden></span></button><button type="button" data-view="requests" aria-pressed="false">Requests <span id="request-total" class="badge" hidden></span></button></div>
+      <div id="chats-view" class="list-view"><label class="search"><span aria-hidden="true">⌕</span><input id="search-friends" placeholder="Search conversations" aria-label="Search conversations"></label><div id="friend-list" class="friend-list"></div><div id="friends-empty" class="list-empty"><strong>No conversations yet</strong><p>Add a friend by username to start chatting.</p><button id="empty-add" type="button" class="text-button">Add a friend</button></div></div>
+      <div id="requests-view" class="list-view" hidden><div id="request-feedback" class="feedback compact-feedback" role="status" hidden></div><section class="request-section"><h2>Incoming <span id="incoming-count"></span></h2><div id="incoming-list"></div><p id="incoming-empty" class="small-empty">No incoming requests.</p></section><section class="request-section"><h2>Sent <span id="outgoing-count"></span></h2><div id="outgoing-list"></div><p id="outgoing-empty" class="small-empty">No sent requests.</p></section></div>
+    </div>
+    <div class="account-bar"><span id="my-avatar" class="avatar"></span><div class="account-info"><strong id="my-username"></strong><small id="my-handle"></small></div><button type="button" id="copy-name" class="icon-button" aria-label="Copy your username" title="Copy username">⧉</button><button type="button" id="logout" class="logout">Log out</button></div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </aside>
+  <main class="chat-main">
+    <div id="chat-placeholder" class="chat-placeholder">
+      <div class="empty-art" aria-hidden="true"><div class="art-message first"><span></span><span></span></div><div class="art-message second"><span></span><span></span><span></span></div></div>
+      <h2>Your conversations, your space.</h2><p>Select a friend to open a chat, or add someone new.</p><button id="placeholder-add" type="button" class="primary compact">Add friend</button>
+    </div>
+    <section id="conversation" class="conversation" hidden>
+      <header class="conversation-header"><button id="back" class="back-button" type="button" aria-label="Back to conversations">‹</button><span id="friend-avatar" class="avatar large"></span><div class="conversation-name"><h2 id="conversation-title"></h2><p id="conversation-handle"></p></div><span class="private-label">Friends-only chat</span></header>
+      <div id="messages" class="messages" aria-label="Conversation messages" tabindex="0">
+        <div id="history-wrap" class="history-wrap" hidden><button id="older" class="secondary" type="button">Load older messages</button></div>
+        <div id="message-empty" class="message-empty"><span id="greeting-avatar" class="avatar greet"></span><h2 id="greeting-title">Say hello!</h2><p>This is the start of your conversation.</p></div>
+        <div id="message-list"></div>
+      </div>
+      <div id="new-wrap" class="new-wrap" hidden><button id="jump-bottom" class="secondary" type="button">New messages</button></div>
+      <form id="composer" class="composer"><div id="send-feedback" class="feedback" role="alert" hidden></div><div class="composer-inner"><textarea id="message-input" maxlength="2000" rows="1" aria-label="Message" placeholder="Write a message…" required></textarea><button id="send" class="send" type="submit">Send</button></div><div class="composer-footer"><span>Enter to send · Shift + Enter for a new line</span><span id="char-count">0 / 2000</span></div></form>
+    </section>
+  </main>
+</section>
+</body>
+</html>

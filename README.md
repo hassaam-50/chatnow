@@ -3,7 +3,7 @@
 A full-stack, friends-only web messenger with username/password authentication,
 friend requests, private conversations, unread counters and a responsive UI.
 
-**Live demo:** [chatnow-98qg.netlify.app](https://chatnow-98qg.netlify.app)
+**Live demo:** [chatnow-in.netlify.app](https://chatnow-in.netlify.app)
 
 ## Features
 - Unique, case-insensitive usernames and password-protected accounts

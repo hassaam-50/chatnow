@@ -192,6 +192,10 @@ export default {
       try{return await api(req,env,url);}
       catch(err){if(!err.status)console.error('Chat API error:',err?.message||err);return fail(err.status?err.message:'Something went wrong. Please try again.',err.status||500);}
     }
+    if(url.pathname==='/downloads/ChatNow.apk'&&(req.method==='GET'||req.method==='HEAD')){
+      const bytes=Uint8Array.from(atob(assets['downloads/ChatNow.apk']),c=>c.charCodeAt(0));
+      return new Response(req.method==='HEAD'?null:bytes,{headers:{'content-type':'application/vnd.android.package-archive','content-disposition':'attachment; filename="ChatNow.apk"','cache-control':'public, max-age=0, must-revalidate','x-content-type-options':'nosniff','content-length':String(bytes.byteLength)}});
+    }
     const file=url.pathname==='/'?'index.html':url.pathname.slice(1);
     const types={'index.html':'text/html; charset=utf-8','style.css':'text/css; charset=utf-8','app.js':'application/javascript; charset=utf-8'};
     if(req.method!=='GET'||!Object.hasOwn(types,file))return new Response('Not found',{status:404});

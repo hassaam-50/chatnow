@@ -1,4 +1,6 @@
 'use strict';
+// The installed Android app already has a launcher; only the website needs APK links.
+if(/Android/i.test(navigator.userAgent)&&/\bwv\b/i.test(navigator.userAgent)) document.documentElement.classList.add('android-webview');
 const $=id=>document.getElementById(id);
 const entry=$('entry'),messenger=$('messenger'),username=$('username'),password=$('password'),messages=$('messages'),list=$('message-list'),input=$('message-input');
 let mode='create',user=null,view='chats',state={friends:[],incoming:[],outgoing:[]},active=null,epoch=0,chatEpoch=0,refreshTimer=null,refreshing=false,chatBusy=false,firstId=0,lastId=0,readSent=0,markBusy=false,sending=false,toastTimer=null;

@@ -33,6 +33,9 @@
         <button id="auth-submit" class="primary" type="submit">Create account</button>
         <button id="switch-login" class="text-button" type="button" hidden>Go to log in</button>
       </form>
+      <div class="app-download">
+        <a class="download-button" href="/downloads/ChatNow.apk" download="ChatNow.apk"><span class="download-icon" aria-hidden="true">↓</span><span>Download Android app<small>APK · Android 8.0+</small></span></a>
+      </div>
     </section>
   </main>
   <footer>ChatNow · Private conversations with your friends.</footer>
@@ -52,6 +55,7 @@
       <div id="chats-view" class="list-view"><label class="search"><span aria-hidden="true">⌕</span><input id="search-friends" placeholder="Search conversations" aria-label="Search conversations"></label><div id="friend-list" class="friend-list"></div><div id="friends-empty" class="list-empty"><strong>No conversations yet</strong><p>Add a friend by username to start chatting.</p><button id="empty-add" type="button" class="text-button">Add a friend</button></div></div>
       <div id="requests-view" class="list-view" hidden><div id="request-feedback" class="feedback compact-feedback" role="status" hidden></div><section class="request-section"><h2>Incoming <span id="incoming-count"></span></h2><div id="incoming-list"></div><p id="incoming-empty" class="small-empty">No incoming requests.</p></section><section class="request-section"><h2>Sent <span id="outgoing-count"></span></h2><div id="outgoing-list"></div><p id="outgoing-empty" class="small-empty">No sent requests.</p></section></div>
     </div>
+    <div class="app-download sidebar-download"><a class="download-button" href="/downloads/ChatNow.apk" download="ChatNow.apk"><span class="download-icon" aria-hidden="true">↓</span><span>Download Android app</span></a></div>
     <div class="account-bar"><span id="my-avatar" class="avatar"></span><div class="account-info"><strong id="my-username"></strong><small id="my-handle"></small></div><button type="button" id="copy-name" class="icon-button" aria-label="Copy your username" title="Copy username">⧉</button><button type="button" id="logout" class="logout">Log out</button></div>
     <div id="toast" class="toast" role="status" hidden></div>
   </aside>

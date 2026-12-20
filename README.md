@@ -5,6 +5,10 @@ friend requests, private conversations, unread counters and a responsive UI.
 
 **Live demo:** [chatnow-in.netlify.app](https://chatnow-in.netlify.app)
 
+**Android app:** [Download ChatNow APK](https://chatnow-in.netlify.app/downloads/ChatNow.apk) (Android 8.0+, v1.0.0).
+The signed APK opens the same live site and shares its accounts and messages.
+Only the distributable APK is included in the repo; release signing keys remain private.
+
 ## Features
 - Unique, case-insensitive usernames and password-protected accounts
 - Friend requests by exact username, with accept, decline and cancel

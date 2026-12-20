@@ -8,6 +8,7 @@ await mkdir(join(dist,'server'),{recursive:true});
 
 const assets={};
 for(const file of ['index.html','style.css','app.js']) assets[file]=await readFile(join(root,'public',file),'utf8');
+assets['downloads/ChatNow.apk']=(await readFile(join(root,'public/downloads/ChatNow.apk'))).toString('base64');
 const source=await readFile(join(root,'worker/index.js'),'utf8');
 await writeFile(join(dist,'server/index.js'),source.replace('__CHAT_ASSETS__',()=>JSON.stringify(assets)));
 // A private per-deployment hosting manifest is intentionally not bundled in this public repo.

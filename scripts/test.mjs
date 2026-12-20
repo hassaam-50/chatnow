@@ -19,6 +19,13 @@ async function call(path,{data,cookie}={}){
 const pw='Great-local-password-123';
 async function create(username){const r=await call('/api/create',{data:{username,password:pw}});assert.equal(r.status,200,JSON.stringify(r.body));assert.ok(r.cookie);return r;}
 const html=await worker.fetch(new Request(origin+'/'),env);assert.equal(html.status,200);assert.match(await html.text(),/ChatNow/);
+const apk=await worker.fetch(new Request(origin+'/downloads/ChatNow.apk'),env);
+assert.equal(apk.status,200);assert.equal(apk.headers.get('content-type'),'application/vnd.android.package-archive');
+assert.match(apk.headers.get('content-disposition'),/attachment/);
+assert.deepEqual(Buffer.from(await apk.arrayBuffer()),readFileSync(new URL('../public/downloads/ChatNow.apk',import.meta.url)));
+const apkHead=await worker.fetch(new Request(origin+'/downloads/ChatNow.apk',{method:'HEAD'}),env);
+assert.equal(apkHead.status,200);assert.equal(await apkHead.text(),'');
+console.log('PASS: public Android APK download preserves signed bytes.');
 const alice=await create('Alice'),bob=await create('Bob'),carol=await create('Carol');
 assert.equal((await call('/api/create',{data:{username:'ALICE',password:pw}})).body.code,'exists_match');
 assert.equal((await call('/api/create',{data:{username:'alice',password:'Different-password-123'}})).body.code,'exists');

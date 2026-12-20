@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "validate": "node scripts/validate-artifact.mjs",
-    "test": "node scripts/build.mjs && node scripts/test.mjs && node tests/session-relay.mjs",
+    "test": "node scripts/build.mjs && node scripts/test.mjs && node tests/session-relay.mjs && node tests/ios-service-worker.mjs && node tests/ios-client.mjs && node tests/group-client.mjs && node tests/admin-client.mjs",
     "start": "node local-server.mjs"
   },
   "version": "2.0.0"

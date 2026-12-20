@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createECDH,generateKeyPairSync,randomBytes,hkdfSync,createDecipheriv,verify} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 const worker=(await import('../dist/server/index.js')).default;
@@ -7,9 +8,9 @@ db.exec('PRAGMA foreign_keys=ON;');
 for(const name of readdirSync(new URL('../drizzle/',import.meta.url)).filter(n=>n.endsWith('.sql')).sort())db.exec(readFileSync(new URL('../drizzle/'+name,import.meta.url),'utf8'));
 function stmt(query){
   let params=[];
-  return {bind(...p){params=p;return this;},async run(){return {meta:db.prepare(query).run(...params)};},async first(){return db.prepare(query).get(...params)||null;},async all(){return {results:db.prepare(query).all(...params)};}};
+  return {bind(...p){params=p;return this;},runSync(){return {meta:db.prepare(query).run(...params)};},async run(){return this.runSync();},async first(){return db.prepare(query).get(...params)||null;},async all(){return {results:db.prepare(query).all(...params)};}};
 }
-const env={AUTH_PEPPER:'unit-test-only-pepper-not-a-production-secret',DB:{prepare:stmt,async batch(stmts){db.exec('BEGIN');try{const results=[];for(const s of stmts)results.push(await s.run());db.exec('COMMIT');return results;}catch(err){db.exec('ROLLBACK');throw err;}}}};
+const env={AUTH_PEPPER:'unit-test-only-pepper-not-a-production-secret',DB:{prepare:stmt,async batch(stmts){db.exec('BEGIN');try{const results=stmts.map(s=>s.runSync());db.exec('COMMIT');return results;}catch(err){db.exec('ROLLBACK');throw err;}}}};
 const origin='https://chat.example';
 async function call(path,{data,cookie}={}){
   const headers={...(data!==undefined?{'content-type':'application/json',origin}:{}),...(cookie?{cookie}:{})};
@@ -19,6 +20,12 @@ async function call(path,{data,cookie}={}){
 const pw='Great-local-password-123';
 async function create(username){const r=await call('/api/create',{data:{username,password:pw}});assert.equal(r.status,200,JSON.stringify(r.body));assert.ok(r.cookie);return r;}
 const html=await worker.fetch(new Request(origin+'/'),env);assert.equal(html.status,200);assert.match(await html.text(),/ChatNow/);
+const manifest=await worker.fetch(new Request(origin+'/manifest.webmanifest'),env);
+assert.equal(manifest.status,200);assert.match(manifest.headers.get('content-type'),/application\/manifest\+json/);
+const pwa=await manifest.json();assert.equal(pwa.display,'standalone');assert.equal(pwa.start_url,'/');
+for(const icon of pwa.icons){const res=await worker.fetch(new Request(origin+icon.src),env);assert.equal(res.status,200);assert.deepEqual(Buffer.from(await res.arrayBuffer()),readFileSync(new URL('../public'+icon.src,import.meta.url)));}
+const sw=await worker.fetch(new Request(origin+'/sw.js'),env);assert.equal(sw.headers.get('service-worker-allowed'),'/');assert.match(await sw.text(),/notificationclick/);
+console.log('PASS: installable manifest, home-screen icons, and service worker routes.');
 const apk=await worker.fetch(new Request(origin+'/downloads/ChatNow.apk'),env);
 assert.equal(apk.status,200);assert.equal(apk.headers.get('content-type'),'application/vnd.android.package-archive');
 assert.match(apk.headers.get('content-disposition'),/attachment/);
@@ -74,11 +81,49 @@ assert.equal((await call('/api/push-device',{data:{token:fcmToken},cookie:bob.co
 assert.equal((await call('/api/push-device',{data:{token:otherToken},cookie:login.cookie})).status,200);
 assert.equal((await call('/api/push-device/remove',{data:{token:fcmToken},cookie:login.cookie})).status,200);
 assert.equal(db.prepare('SELECT username_key FROM push_devices WHERE fcm_token=?').get(fcmToken).username_key,'bob');
-const initialFetch=globalThis.fetch,sent=[];
+// Generate independent test VAPID and recipient keys, then decrypt the actual
+// HTTP body using Node's crypto implementation rather than the worker helpers.
+const vapid=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+const jwk=vapid.privateKey.export({format:'jwk'});
+const publicKey=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]).toString('base64url');
+env.WEB_PUSH_VAPID=JSON.stringify({privateJwk:jwk,publicKey});
+const ecdh=createECDH('prime256v1');ecdh.generateKeys();
+const auth=randomBytes(16),ua=ecdh.getPublicKey();
+const webDevice={endpoint:'https://web.push.apple.com/test-recipient',keys:{auth:auth.toString('base64url'),p256dh:ua.toString('base64url')}};
+const senderDevice={...webDevice,endpoint:'https://web.push.apple.com/test-sender'};
+assert.equal((await call('/api/web-push/key')).body.publicKey,publicKey);
+assert.equal((await call('/api/web-push/subscribe',{data:webDevice})).status,401);
+for(const endpoint of ['http://web.push.apple.com/token','https://web.push.apple.com.evil.example/token','https://127.0.0.1/token','https://x:y@web.push.apple.com/token','https://web.push.apple.com:444/token']){
+  assert.equal((await call('/api/web-push/subscribe',{data:{...webDevice,endpoint},cookie:bob.cookie})).status,400);
+}
+assert.equal((await call('/api/web-push/subscribe',{data:webDevice,cookie:bob.cookie})).status,200);
+assert.equal((await call('/api/web-push/subscribe',{data:senderDevice,cookie:login.cookie})).status,200);
+assert.equal((await call('/api/web-push/remove',{data:{endpoint:webDevice.endpoint},cookie:login.cookie})).status,200);
+assert.equal(db.prepare('SELECT username_key FROM web_push_devices WHERE endpoint=?').get(webDevice.endpoint).username_key,'bob');
+const initialFetch=globalThis.fetch,sent=[],webSent=[];
 globalThis.fetch=async (url,options)=>{
   if(url==='https://oauth2.googleapis.com/token'){
     assert.match(options.body.get('assertion'),/^eyJ[^.]+\.[^.]+\.[^.]+$/);
     return Response.json({access_token:'test-access',expires_in:3600});
+  }
+  if(url===webDevice.endpoint){
+    assert.equal(options.method,'POST');assert.equal(options.redirect,'error');
+    assert.equal(options.headers['Content-Encoding'],'aes128gcm');assert.ok(options.headers.TTL);
+    const match=options.headers.Authorization.match(/^vapid t=([^,]+), k=(.+)$/);assert.ok(match);assert.equal(match[2],publicKey);
+    const [header,claims,signature]=match[1].split('.');
+    assert.equal(JSON.parse(Buffer.from(header,'base64url')).alg,'ES256');
+    assert.equal(JSON.parse(Buffer.from(claims,'base64url')).aud,'https://web.push.apple.com');
+    assert.ok(verify('sha256',Buffer.from(header+'.'+claims),{key:vapid.publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(signature,'base64url')));
+    const bytes=Buffer.from(options.body),salt=bytes.subarray(0,16),length=bytes[20],as=bytes.subarray(21,21+length),cipher=bytes.subarray(21+length);
+    assert.equal(bytes.readUInt32BE(16),4096);assert.equal(length,65);
+    const shared=ecdh.computeSecret(as);
+    const ikm=hkdfSync('sha256',shared,auth,Buffer.concat([Buffer.from('WebPush: info\0'),ua,as]),32);
+    const key=hkdfSync('sha256',ikm,salt,Buffer.from('Content-Encoding: aes128gcm\0'),16);
+    const nonce=hkdfSync('sha256',ikm,salt,Buffer.from('Content-Encoding: nonce\0'),12);
+    const decipher=createDecipheriv('aes-128-gcm',Buffer.from(key),Buffer.from(nonce));decipher.setAuthTag(cipher.subarray(-16));
+    const plaintext=Buffer.concat([decipher.update(cipher.subarray(0,-16)),decipher.final()]);
+    assert.equal(plaintext.at(-1),2);webSent.push(JSON.parse(plaintext.subarray(0,-1)));
+    return new Response(null,{status:201});
   }
   assert.equal(url,'https://fcm.googleapis.com/v1/projects/chatnow-test-project/messages:send');
   assert.equal(options.headers.authorization,'Bearer test-access');
@@ -90,12 +135,178 @@ assert.equal((await call('/api/messages',{data:{username:'Bob',message:'Secret t
 assert.equal(sent.length,1);assert.equal(sent[0].token,fcmToken);
 assert.equal(sent[0].notification.body,'New message from Alice');
 assert.ok(!JSON.stringify(sent[0]).includes('Secret text'));
+assert.deepEqual(webSent,[{title:'ChatNow',body:'New message from Alice'}]);
 assert.equal((await call('/api/messages',{data:{username:'Bob',message:'Blocked'},cookie:carol.cookie})).status,403);
-assert.equal(sent.length,1);
+assert.equal(sent.length,1);assert.equal(webSent.length,1);
+// Group creation works when invitees are not mutually friends.
+db.prepare("UPDATE friendships SET updated_at=updated_at-120000 WHERE status='declined'").run();
+assert.equal((await call('/api/group-create',{data:{name:'Study group',members:['Bob','Carol']},cookie:login.cookie})).status,403);
+assert.equal((await call('/api/friend-request',{data:{username:'Carol'},cookie:login.cookie})).status,201);
+assert.equal((await call('/api/friend-response',{data:{username:'Alice',action:'accept'},cookie:carol.cookie})).status,200);
+const created=await call('/api/group-create',{data:{name:'Study group',members:['Bob','CAROL','bob']},cookie:login.cookie});
+assert.equal(created.status,201,JSON.stringify(created.body));
+const gid=created.body.id,groupPath='/api/group-messages?id='+gid;
+const memberList=async cookie=>(await call('/api/friends',{cookie})).body.groups.find(g=>g.id===gid);
+for(const cookie of [login.cookie,bob.cookie,carol.cookie]){
+  const g=await memberList(cookie);assert.equal(g.name,'Study group');assert.deepEqual(g.members.map(m=>m.key),['alice','bob','carol']);
+}
+assert.equal((await call('/api/messages?with=Carol',{cookie:bob.cookie})).status,403);
+db.prepare('UPDATE private_messages SET created_at=created_at-10000').run();
+assert.equal((await call('/api/group-messages',{data:{groupId:gid,message:'Secret group text'},cookie:login.cookie})).status,201);
+assert.equal(sent.length,2);assert.equal(sent[1].token,fcmToken);
+assert.equal(sent[1].notification.body,'New message from Alice in Study group');
+assert.deepEqual(webSent[1],{title:'ChatNow',body:'New message from Alice in Study group'});
+assert.equal(webSent.length,2);
+assert.ok(!JSON.stringify(sent[1]).includes('Secret group text'));
+assert.equal((await memberList(bob.cookie)).unread,1);
+assert.equal((await memberList(carol.cookie)).unread,1);
+const groupHistory=await call(groupPath,{cookie:bob.cookie});
+assert.deepEqual(groupHistory.body.messages.map(m=>m.body),['Secret group text']);
+assert.equal((await call('/api/group-read',{data:{groupId:gid,lastId:groupHistory.body.messages[0].id},cookie:bob.cookie})).status,200);
+assert.equal((await memberList(bob.cookie)).unread,0);
+assert.equal((await memberList(carol.cookie)).unread,1);
+assert.equal((await call(groupPath)).status,401);
+console.log('PASS: group invitations without mutual friendship, member-only messages, unread/read counters, FCM and encrypted iOS group push.');
 globalThis.fetch=initialFetch;
+// Additional group scenarios use local fixture accounts only, never a production DB.
+const fcmConfig=env.FCM_SERVICE_ACCOUNT,webConfig=env.WEB_PUSH_VAPID;
+delete env.FCM_SERVICE_ACCOUNT;delete env.WEB_PUSH_VAPID;
+async function fixtureUser(key){
+  const token=randomBytes(32).toString('hex');
+  const hash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+  db.prepare('INSERT INTO users(username_key,username,created_at,password_salt,password_hash) VALUES(?,?,?,?,?)').run(key,key,Date.now(),'fixture','fixture');
+  db.prepare('INSERT INTO sessions(token_hash,username_key,expires_at,password_authenticated) VALUES(?,?,?,1)').run(hash,key,Date.now()+86400000);
+  return 'chat_session='+token;
+}
+const fixtureFriend=(a,b)=>{const [x,y]=[a,b].sort();db.prepare("INSERT INTO friendships(user_a,user_b,requested_by,status,updated_at) VALUES(?,?,?,'accepted',?)").run(x,y,a,Date.now());};
+const d=await fixtureUser('david');
+assert.equal((await call('/api/session',{cookie:d})).body.user.key,'david');
+assert.equal(await memberList(d),undefined);
+for(const [path,data] of [[groupPath,undefined],['/api/group-messages',{groupId:gid,message:'Blocked'}],['/api/group-read',{groupId:gid,lastId:999}],['/api/group-add',{groupId:gid,members:['alice']}],['/api/group-leave',{groupId:gid}]])
+  assert.equal((await call(path,{data,cookie:d})).status,403,path);
+assert.equal((await call('/api/group-add',{data:{groupId:gid,members:['david']},cookie:bob.cookie})).status,403);
+fixtureFriend('bob','david');
+assert.equal((await call('/api/group-add',{data:{groupId:gid,members:['david']},cookie:bob.cookie})).status,201);
+assert.deepEqual((await call(groupPath,{cookie:d})).body.messages,[]);
+assert.equal((await memberList(d)).last_message,null);
+assert.equal((await call('/api/group-messages',{data:{groupId:gid,message:'Bob can chat with Carol and David'},cookie:bob.cookie})).status,201);
+assert.deepEqual((await call(groupPath,{cookie:d})).body.messages.map(m=>m.body),['Bob can chat with Carol and David']);
+assert.equal((await call(groupPath,{cookie:carol.cookie})).body.messages.length,2);
+assert.equal((await call('/api/group-leave',{data:{groupId:gid},cookie:d})).status,200);
+assert.equal((await call(groupPath,{cookie:d})).status,403);
+assert.equal(await memberList(d),undefined);
+assert.equal((await call('/api/group-add',{data:{groupId:gid,members:['david']},cookie:bob.cookie})).status,201);
+assert.deepEqual((await call(groupPath,{cookie:d})).body.messages,[]);
+const others=[];
+for(let i=1;i<=9;i++){const key='friend'+i;await fixtureUser(key);fixtureFriend('alice',key);others.push(key);}
+assert.equal((await call('/api/group-create',{data:{name:'Too many',members:['bob',...others]},cookie:login.cookie})).body.code,'group_full');
+assert.equal((await call('/api/group-add',{data:{groupId:gid,members:others.slice(0,7)},cookie:login.cookie})).body.code,'group_full');
+assert.equal((await memberList(login.cookie)).members.length,4);
+assert.equal((await call('/api/group-add',{data:{groupId:gid,members:others.slice(0,5)},cookie:login.cookie})).status,201);
+const race=await Promise.all(others.slice(5,7).map(key=>call('/api/group-add',{data:{groupId:gid,members:[key]},cookie:login.cookie})));
+assert.deepEqual(race.map(r=>r.status).sort(),[201,409]);
+assert.equal(race.find(r=>r.status===409).body.code,'group_full');
+assert.equal((await memberList(login.cookie)).members.length,10);
+assert.equal((await call('/api/group-add',{data:{groupId:gid,members:['bob']},cookie:login.cookie})).status,200);
+assert.equal((await call('/api/group-add',{data:{groupId:gid,members:[others[8]]},cookie:login.cookie})).body.code,'group_full');
+assert.equal((await memberList(login.cookie)).members.length,10);
+assert.equal((await call('/api/group-leave',{data:{groupId:gid},cookie:login.cookie})).status,200);
+assert.equal((await memberList(bob.cookie)).members.length,9);
+assert.equal((await call(groupPath,{cookie:login.cookie})).status,403);
+env.FCM_SERVICE_ACCOUNT=fcmConfig;env.WEB_PUSH_VAPID=webConfig;
+console.log('PASS: outsider access blocked, friends-only invitations from any member, no history before joining, leaving/rejoining, atomic capacity enforcement including concurrent additions.');
+assert.equal((await call('/api/web-push/remove',{data:{endpoint:webDevice.endpoint},cookie:bob.cookie})).status,200);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM web_push_devices WHERE endpoint=?').get(webDevice.endpoint).n,0);
+assert.equal((await call('/api/web-push/subscribe',{data:webDevice,cookie:bob.cookie})).status,200);
 assert.equal((await call('/api/logout',{data:{},cookie:bob.cookie})).status,200);
 assert.equal(db.prepare('SELECT COUNT(*) AS n FROM push_devices WHERE fcm_token=?').get(fcmToken).n,0);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM web_push_devices WHERE endpoint=?').get(webDevice.endpoint).n,0);
+console.log('PASS: signed/encrypted Apple Web Push, recipient-only delivery, unauthorized and invalid endpoint rejection, unsubscribe, logout cleanup.');
 console.log('PASS: authenticated FCM registration, recipient-only notification, private message content excluded, logout removes push token.');
 assert.equal((await call('/api/logout',{data:{},cookie:login.cookie})).status,200);
 assert.equal((await call('/api/session',{cookie:login.cookie})).body.user,null);
 console.log('PASS: password hashing, case-insensitive uniqueness, matching registration redirect, login, session, request state, accept/decline/cancel, private chat permissions, unread count, logout.');
+
+// Administration uses a test-only verifier, independent of regular users.
+const adminName='admin@example.test',fixtureAdminPassword='Test-only-admin-password!',directory='/api/admin/directory';
+const adminSalt=randomBytes(16),adminBase=await crypto.subtle.importKey('raw',new TextEncoder().encode(fixtureAdminPassword),'PBKDF2',false,['deriveBits']);
+const adminHash=Buffer.from(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:adminSalt,iterations:100000},adminBase,256)).toString('hex');
+env.CHATNOW_ADMIN_USERNAME=adminName;
+env.CHATNOW_ADMIN_VERIFIER=adminSalt.toString('hex')+':'+adminHash;
+assert.equal((await call('/api/admin/session')).body.admin,false);
+assert.equal((await call(directory)).status,401);
+assert.equal((await call(directory,{cookie:carol.cookie})).status,401);
+assert.equal((await call('/api/create',{data:{username:adminName,password:fixtureAdminPassword}})).status,400);
+assert.equal((await call('/api/admin/login',{data:{username:'Carol',password:fixtureAdminPassword}})).status,401);
+assert.equal((await call('/api/admin/login',{data:{username:adminName,password:fixtureAdminPassword.toLowerCase()}})).status,401);
+const adminLogin=await call('/api/admin/login',{data:{username:adminName,password:fixtureAdminPassword}});
+assert.equal(adminLogin.status,200);assert.deepEqual(adminLogin.body,{admin:true});assert.match(adminLogin.cookie,/^chat_admin_session=[a-f0-9]{64}$/);
+assert.equal((await call('/api/admin/session',{cookie:adminLogin.cookie})).body.admin,true);
+assert.equal((await call('/api/session',{cookie:adminLogin.cookie})).body.user,null);
+assert.equal((await call('/api/friends',{cookie:adminLogin.cookie})).status,401);
+const adminUsers=await call(directory+'?kind=users',{cookie:adminLogin.cookie});
+assert.equal(adminUsers.status,200);assert.equal(adminUsers.body.usersCount,13);
+assert.equal(adminUsers.body.items.length,13);assert.ok(adminUsers.body.items.some(u=>u.username==='Alice'));
+assert.ok(adminUsers.body.items.every(u=>Object.keys(u).sort().join(',')==='created_at,username'));
+const adminFiltered=await call(directory+'?kind=users&q=carol',{cookie:adminLogin.cookie});
+assert.deepEqual(adminFiltered.body.items.map(u=>u.username),['Carol']);
+const adminGroups=await call(directory+'?kind=groups&q=study',{cookie:adminLogin.cookie});
+assert.equal(adminGroups.body.items[0].name,'Study group');assert.equal(adminGroups.body.items[0].creator,'Alice');assert.equal(adminGroups.body.items[0].member_count,9);
+assert.equal(adminGroups.body.items[0].id,gid);
+assert.ok(!JSON.stringify(adminGroups.body).includes('Secret group text'));
+assert.equal((await call(directory+'?kind=admins',{cookie:adminLogin.cookie})).status,400);
+assert.equal((await call(directory+'?offset=-1',{cookie:adminLogin.cookie})).status,400);
+// Recovery is intentionally exercised only on local fixture accounts.
+const issue='/api/admin/password-reset',redeem='/api/password-reset';
+const issueData={username:'Carol',adminPassword:fixtureAdminPassword};
+assert.equal((await call(issue,{data:issueData})).status,401);
+assert.equal((await call(issue,{data:issueData,cookie:carol.cookie})).status,401);
+assert.equal((await call(issue,{data:{...issueData,adminPassword:'wrong-admin-password'},cookie:adminLogin.cookie})).status,403);
+assert.equal((await call(issue,{data:{...issueData,username:'nobody'},cookie:adminLogin.cookie})).status,404);
+const firstRecovery=await call(issue,{data:issueData,cookie:adminLogin.cookie});
+assert.equal(firstRecovery.status,201,JSON.stringify(firstRecovery.body));
+assert.match(firstRecovery.body.code,/^[a-f0-9]{32}$/);assert.ok(firstRecovery.body.expiresAt>Date.now());
+assert.notEqual(db.prepare('SELECT code_hash FROM password_reset_codes WHERE username_key=?').get('carol').code_hash,firstRecovery.body.code);
+assert.equal((await call('/api/session',{cookie:carol.cookie})).body.user.key,'carol');
+assert.equal((await call('/api/login',{data:{username:'Carol',password:firstRecovery.body.code}})).status,401);
+const expiredLogin=await call('/api/login',{data:{username:'Carol',password:pw}});
+assert.equal(expiredLogin.status,200);
+db.prepare('UPDATE password_reset_codes SET expires_at=0 WHERE username_key=?').run('carol');
+const replacementPassword='New-fixture-password-456';
+const recover=code=>({username:'CAROL',code,password:replacementPassword});
+assert.equal((await call(redeem,{data:recover(firstRecovery.body.code)})).status,400);
+const secondRecovery=await call(issue,{data:issueData,cookie:adminLogin.cookie});
+const finalRecovery=await call(issue,{data:issueData,cookie:adminLogin.cookie});
+assert.equal(finalRecovery.status,201);
+assert.notEqual(secondRecovery.body.code,finalRecovery.body.code);
+assert.equal((await call(redeem,{data:recover(secondRecovery.body.code)})).status,400);
+assert.equal((await call(redeem,{data:{...recover(finalRecovery.body.code),username:'Bob'}})).status,400);
+assert.equal((await call(redeem,{data:{...recover(finalRecovery.body.code),password:'x'}})).status,400);
+assert.equal((await call('/api/push-device',{data:{token:'test-registration-Carol-recovery-token'},cookie:carol.cookie})).status,200);
+assert.equal((await call('/api/web-push/subscribe',{data:{...webDevice,endpoint:'https://web.push.apple.com/test-recovery-carol'},cookie:carol.cookie})).status,200);
+const oldPasswordHash=db.prepare('SELECT password_hash FROM users WHERE username_key=?').get('carol').password_hash;
+const recovered=await Promise.all([call(redeem,{data:recover(finalRecovery.body.code)}),call(redeem,{data:recover(finalRecovery.body.code)})]);
+assert.deepEqual(recovered.map(r=>r.status).sort(),[200,400]);
+assert.notEqual(db.prepare('SELECT password_hash FROM users WHERE username_key=?').get('carol').password_hash,oldPasswordHash);
+assert.equal(db.prepare('SELECT COUNT(*) as count FROM password_reset_codes WHERE username_key=?').get('carol').count,0);
+assert.equal((await call('/api/session',{cookie:carol.cookie})).body.user,null);
+assert.equal((await call('/api/session',{cookie:expiredLogin.cookie})).body.user,null);
+assert.equal(db.prepare('SELECT COUNT(*) as count FROM push_devices WHERE username_key=?').get('carol').count,0);
+assert.equal(db.prepare('SELECT COUNT(*) as count FROM web_push_devices WHERE username_key=?').get('carol').count,0);
+assert.equal((await call('/api/login',{data:{username:'Carol',password:pw}})).status,401);
+const recoveredLogin=await call('/api/login',{data:{username:'Carol',password:replacementPassword}});
+assert.equal(recoveredLogin.status,200);
+assert.equal((await call(groupPath,{cookie:recoveredLogin.cookie})).status,200);
+assert.equal((await call(redeem,{data:recover(finalRecovery.body.code)})).status,400);
+assert.equal((await call('/api/admin/session',{cookie:adminLogin.cookie})).body.admin,true);
+assert.ok(!JSON.stringify((await call(directory,{cookie:adminLogin.cookie})).body).includes(finalRecovery.body.code));
+console.log('PASS: admin-only issuance with password confirmation, hashed single-use codes, expiry, replacement and wrong-user rejection, atomic concurrent redemption, prior session and push revocation, and preserved chats.');
+assert.equal((await call('/api/admin/logout',{data:{},cookie:adminLogin.cookie})).status,200);
+assert.equal((await call(directory,{cookie:adminLogin.cookie})).status,401);
+const again=await call('/api/admin/login',{data:{username:adminName,password:fixtureAdminPassword}});
+assert.equal(again.status,200);
+db.prepare('UPDATE admin_sessions SET expires_at=0').run();
+assert.equal((await call(directory,{cookie:again.cookie})).status,401);
+for(let i=0;i<5;i++)assert.equal((await call('/api/admin/login',{data:{username:adminName,password:'Wrong-test-password'}})).status,401);
+assert.equal((await call('/api/admin/login',{data:{username:adminName,password:fixtureAdminPassword}})).status,429);
+console.log('PASS: separate admin sessions, username reservation, rejected regular users, filtered read-only directory, admin logout, expiry and login rate limit.');

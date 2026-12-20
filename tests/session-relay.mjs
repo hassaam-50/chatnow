@@ -54,3 +54,81 @@ for (const path of ['/api/push-device','/api/push-device/remove']) {
   assert.equal((await handler(crossSite)).status,403);
 }
 console.log('PASS: authenticated push registration relay and cross-origin rejection.');
+
+for (const path of ['/api/web-push/subscribe','/api/web-push/remove']) {
+  const subscription={endpoint:'https://web.push.apple.com/test-token',keys:{auth:'test',p256dh:'test'}};
+  globalThis.fetch=async(url,options)=>{
+    assert.equal(url,backend+path);assert.equal(options.method,'POST');
+    assert.equal(options.headers.get('origin'),backend);
+    assert.equal(options.headers.get('cookie'),'chat_session='+token);
+    assert.deepEqual(JSON.parse(options.body),subscription);
+    return Response.json({ok:true});
+  };
+  assert.equal((await handler(req(path,subscription,'chat_session='+token))).status,200);
+  assert.equal((await handler(new Request(origin+path,{method:'POST',headers:{origin:'https://evil.example','content-type':'application/json'},body:'{}'}))).status,403);
+}
+globalThis.fetch=async(url,options)=>{
+  assert.equal(url,backend+'/api/web-push/key');assert.equal(options.method,'GET');
+  return Response.json({publicKey:'test-key'});
+};
+assert.equal((await (await handler(req('/api/web-push/key'))).json()).publicKey,'test-key');
+console.log('PASS: iPhone notification endpoints are relayed securely.');
+for(const path of ['/api/group-create','/api/group-add','/api/group-leave','/api/group-read','/api/group-messages']){
+  globalThis.fetch=async(url,options)=>{
+    assert.equal(url,backend+path);assert.equal(options.method,'POST');
+    assert.equal(options.headers.get('origin'),backend);assert.equal(options.headers.get('cookie'),'chat_session='+token);
+    return Response.json({ok:true});
+  };
+  assert.equal((await handler(req(path,{groupId:'group-test'},'chat_session='+token))).status,200);
+  assert.equal((await handler(new Request(origin+path,{method:'POST',headers:{origin:'https://evil.example','content-type':'application/json'},body:'{}'}))).status,403);
+}
+globalThis.fetch=async(url,options)=>{
+  assert.equal(url,backend+'/api/group-messages?id=test&after=5');
+  assert.equal(options.method,'GET');return Response.json({messages:[]});
+};
+assert.equal((await handler(req('/api/group-messages?id=test&after=5',null,'chat_session='+token))).status,200);
+console.log('PASS: group API relay, query preservation and cross-origin rejection.');
+// The production relay remains functional if public URL variables are not injected.
+delete process.env.CHATNOW_BACKEND_URL;
+delete process.env.CHATNOW_PUBLIC_ORIGIN;
+const {default:productionHandler}=await import('../netlify/functions/chat-api.mjs?production-defaults');
+globalThis.fetch=async(url,options)=>{
+  assert.equal(url,'https://online-chat-room-c5un67.spirit-2615.chatgpt.site/api/session');
+  assert.equal(options.method,'GET');return Response.json({user:null});
+};
+assert.equal((await productionHandler(new Request('https://chatnow-in.netlify.app/api/session'))).status,200);
+console.log('PASS: stable public backend default when Netlify URL environment variables are absent.');
+
+const adminToken='b'.repeat(64),bothCookies='chat_session='+token+'; chat_admin_session='+adminToken;
+globalThis.fetch=async(url,options)=>{
+  assert.equal(url,backend+'/api/admin/login');
+  assert.equal(options.headers.get('cookie'),'chat_admin_session='+adminToken);
+  return Response.json({admin:true},{headers:{'set-cookie':cloudflare+', chat_admin_session='+adminToken+'; Path=/api/admin; Secure; HttpOnly'}});
+};
+const adminLoginRelay=await handler(req('/api/admin/login',{username:'admin@example.test',password:'fixture-password'},bothCookies));
+assert.equal(adminLoginRelay.status,200);
+assert.equal(adminLoginRelay.headers.get('set-cookie'),'chat_admin_session='+adminToken+'; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=28800; Secure');
+globalThis.fetch=async(url,options)=>{
+  assert.equal(url,backend+'/api/admin/directory?kind=groups');
+  assert.equal(options.headers.get('cookie'),'chat_admin_session='+adminToken);
+  return Response.json({items:[]});
+};
+assert.equal((await handler(req('/api/admin/directory?kind=groups',null,bothCookies))).status,200);
+assert.equal((await handler(new Request(origin+'/api/admin/directory',{headers:{'sec-fetch-site':'cross-site'}}))).status,403);
+globalThis.fetch=async(url,options)=>{assert.equal(options.headers.get('cookie'),'chat_session='+token);return Response.json({user:null});};
+assert.equal((await handler(req('/api/session',null,bothCookies))).status,200);
+globalThis.fetch=async()=>Response.json({ok:true});
+const adminLogoutRelay=await handler(req('/api/admin/logout',{},bothCookies));
+assert.equal(adminLogoutRelay.headers.get('set-cookie'),'chat_admin_session=; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=0; Secure');
+console.log('PASS: administrator-only cookie forwarding, secure scoped cookie, logout and cross-site rejection.');
+
+for(const [path,expectedCookie] of [['/api/admin/password-reset','chat_admin_session='+adminToken],['/api/password-reset','chat_session='+token]]){
+  globalThis.fetch=async(url,options)=>{
+    assert.equal(url,backend+path);assert.equal(options.method,'POST');
+    assert.equal(options.headers.get('cookie'),expectedCookie);assert.equal(options.headers.get('origin'),backend);
+    return Response.json({ok:true});
+  };
+  assert.equal((await handler(req(path,{username:'test'},bothCookies))).status,200);
+  assert.equal((await handler(new Request(origin+path,{method:'POST',headers:{origin:'https://evil.example','content-type':'application/json'},body:'{}'}))).status,403);
+}
+console.log('PASS: reset endpoints use separately scoped cookies and reject cross-origin posts.');

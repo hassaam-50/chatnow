@@ -7,7 +7,8 @@ await rm(dist,{recursive:true,force:true});
 await mkdir(join(dist,'server'),{recursive:true});
 
 const assets={};
-for(const file of ['index.html','style.css','app.js']) assets[file]=await readFile(join(root,'public',file),'utf8');
+for(const file of ['index.html','style.css','app.js','ios.js','sw.js','offline.html','manifest.webmanifest']) assets[file]=await readFile(join(root,'public',file),'utf8');
+for(const file of ['icons/chatnow-180.png','icons/chatnow-192.png','icons/chatnow-512.png']) assets[file]=(await readFile(join(root,'public',file))).toString('base64');
 assets['downloads/ChatNow.apk']=(await readFile(join(root,'public/downloads/ChatNow.apk'))).toString('base64');
 const source=await readFile(join(root,'worker/index.js'),'utf8');
 await writeFile(join(dist,'server/index.js'),source.replace('__CHAT_ASSETS__',()=>JSON.stringify(assets)));

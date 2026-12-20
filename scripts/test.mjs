@@ -64,6 +64,38 @@ assert.equal((await call('/api/friend-response',{data:{username:'Carol',action:'
 assert.equal((await call('/api/friends',{cookie:carol.cookie})).body.incoming.length,0);
 assert.equal((await call('/api/messages?with=Alice',{cookie:carol.cookie})).status,403);
 assert.equal((await call('/api/messages?with=Alice',{cookie:undefined})).status,401);
+// FCM stubs test the actual authenticated push path without contacting real devices.
+const pairKeys=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+const privateKey=Buffer.from(await crypto.subtle.exportKey('pkcs8',pairKeys.privateKey)).toString('base64');
+env.FCM_SERVICE_ACCOUNT=JSON.stringify({project_id:'chatnow-test-project',client_email:'push@example.test',private_key:'-----BEGIN PRIVATE KEY-----\n'+privateKey+'\n-----END PRIVATE KEY-----'});
+const fcmToken='test-registration-Bob-device-token',otherToken='test-registration-Alice-device-token';
+assert.equal((await call('/api/push-device',{data:{token:fcmToken}})).status,401);
+assert.equal((await call('/api/push-device',{data:{token:fcmToken},cookie:bob.cookie})).status,200);
+assert.equal((await call('/api/push-device',{data:{token:otherToken},cookie:login.cookie})).status,200);
+assert.equal((await call('/api/push-device/remove',{data:{token:fcmToken},cookie:login.cookie})).status,200);
+assert.equal(db.prepare('SELECT username_key FROM push_devices WHERE fcm_token=?').get(fcmToken).username_key,'bob');
+const initialFetch=globalThis.fetch,sent=[];
+globalThis.fetch=async (url,options)=>{
+  if(url==='https://oauth2.googleapis.com/token'){
+    assert.match(options.body.get('assertion'),/^eyJ[^.]+\.[^.]+\.[^.]+$/);
+    return Response.json({access_token:'test-access',expires_in:3600});
+  }
+  assert.equal(url,'https://fcm.googleapis.com/v1/projects/chatnow-test-project/messages:send');
+  assert.equal(options.headers.authorization,'Bearer test-access');
+  sent.push(JSON.parse(options.body).message);
+  return Response.json({name:'test-message'});
+};
+db.prepare('UPDATE private_messages SET created_at=created_at-10000').run();
+assert.equal((await call('/api/messages',{data:{username:'Bob',message:'Secret text should not be in a notification'},cookie:login.cookie})).status,201);
+assert.equal(sent.length,1);assert.equal(sent[0].token,fcmToken);
+assert.equal(sent[0].notification.body,'New message from Alice');
+assert.ok(!JSON.stringify(sent[0]).includes('Secret text'));
+assert.equal((await call('/api/messages',{data:{username:'Bob',message:'Blocked'},cookie:carol.cookie})).status,403);
+assert.equal(sent.length,1);
+globalThis.fetch=initialFetch;
+assert.equal((await call('/api/logout',{data:{},cookie:bob.cookie})).status,200);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM push_devices WHERE fcm_token=?').get(fcmToken).n,0);
+console.log('PASS: authenticated FCM registration, recipient-only notification, private message content excluded, logout removes push token.');
 assert.equal((await call('/api/logout',{data:{},cookie:login.cookie})).status,200);
 assert.equal((await call('/api/session',{cookie:login.cookie})).body.user,null);
 console.log('PASS: password hashing, case-insensitive uniqueness, matching registration redirect, login, session, request state, accept/decline/cancel, private chat permissions, unread count, logout.');

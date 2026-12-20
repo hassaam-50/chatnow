@@ -40,3 +40,17 @@ assert.match(logout.headers.get('set-cookie'),/Max-Age=0/);
 const missing=await handler(req('/api/login',{username:'Test'}));
 assert.equal(missing.status,502);
 console.log('PASS: combined Cloudflare cookie, separate cookies, secure session forwarding, logout, missing cookie.');
+for (const path of ['/api/push-device','/api/push-device/remove']) {
+  globalThis.fetch=async(url,options)=>{
+    assert.equal(url,backend+path);
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers.get('origin'),backend);
+    assert.equal(options.headers.get('cookie'),'chat_session='+token);
+    assert.deepEqual(JSON.parse(options.body),{token:'test-device-registration-token'});
+    return Response.json({ok:true});
+  };
+  assert.equal((await handler(req(path,{token:'test-device-registration-token'},'chat_session='+token))).status,200);
+  const crossSite=new Request(origin+path,{method:'POST',headers:{origin:'https://other.example','content-type':'application/json'},body:'{}'});
+  assert.equal((await handler(crossSite)).status,403);
+}
+console.log('PASS: authenticated push registration relay and cross-origin rejection.');

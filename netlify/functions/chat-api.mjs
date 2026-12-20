@@ -4,6 +4,7 @@ const backend = process.env.CHATNOW_BACKEND_URL?.replace(/\/$/,'');
 const publicOrigin = process.env.CHATNOW_PUBLIC_ORIGIN;
 const endpoints = new Map([
   ['/api/create','POST'], ['/api/login','POST'], ['/api/logout','POST'],
+  ['/api/push-device','POST'], ['/api/push-device/remove','POST'],
   ['/api/session','GET'], ['/api/messages','GET POST'], ['/api/friends','GET'],
   ['/api/friend-request','POST'], ['/api/friend-response','POST'], ['/api/read','POST']
 ]);

@@ -5,7 +5,7 @@ friend requests, private conversations, unread counters and a responsive UI.
 
 **Live demo:** [chatnow-in.netlify.app](https://chatnow-in.netlify.app)
 
-**Android app:** [Download ChatNow APK](https://chatnow-in.netlify.app/downloads/ChatNow.apk) (Android 8.0+, v1.0.0).
+**Android app:** [Download ChatNow APK](https://chatnow-in.netlify.app/downloads/ChatNow.apk) (Android 8.0+, v1.1.0).
 The signed APK opens the same live site and shares its accounts and messages.
 Only the distributable APK is included in the repo; release signing keys remain private.
 
@@ -15,6 +15,7 @@ Only the distributable APK is included in the repo; release signing keys remain 
 - One-to-one messaging restricted to accepted friends by the server
 - Message history, unread indicators, conversation search and previews
 - Mobile-friendly dark interface
+- Android 1.1 supports push alerts via Firebase Cloud Messaging, bound to a valid ChatNow session.
 
 ## Stack
 
@@ -66,6 +67,15 @@ On Netlify, use the included `netlify.toml` with the environment values
 Netlify site's origin). Configure them in the hosting dashboard, not in
 committed files. The public source package intentionally excludes private
 deployment identity, database contents, session tokens and production secrets.
+
+## Android push notifications
+Register an Android app with application ID `app.chatnow.mobile` in Firebase, enable FCM HTTP v1,
+and configure a dedicated Firebase Cloud Messaging API Admin service account as the server-only
+`FCM_SERVICE_ACCOUNT` JSON secret. Apply the additive `0003_push_devices.sql` migration.
+The Android client asks for notification permission, associates its device token with the
+existing authenticated session, and receives a sender-only notification for each saved message.
+Logout and expired sessions prevent further notifications. No service account key or signing
+key belongs in the repository, the browser, or the APK. See `android/README.md` for build steps.
 
 ## Source layout
 

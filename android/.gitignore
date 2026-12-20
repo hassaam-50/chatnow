@@ -1,0 +1,9 @@
+/build/
+/signing/
+*.apk
+*.jks
+*.p12
+/.gradle/
+/app/build/
+/app/google-services.json
+/local.properties
